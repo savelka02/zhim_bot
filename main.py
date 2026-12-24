@@ -22,7 +22,7 @@ PDF_PATH = os.path.join(BASE_DIR, "programs", "savelka.pdf")
 # ========== КНОПКИ ==========
 
 BTN_CALC = "🏋️ Калькулятор 1ПМ"
-BTN_PROGRAMS = "📋 Программы"
+BTN_PROGRAMS = "📋 Программа"
 BTN_GUIDES = "📚 Гайды"
 BTN_REVIEWS = "⭐ Отзывы"
 BTN_TRAINER = "💬 Тренер"
@@ -32,7 +32,7 @@ MENU_BUTTONS = [BTN_CALC, BTN_PROGRAMS, BTN_GUIDES, BTN_REVIEWS, BTN_TRAINER]
 
 BTN_ADMIN_USERS = "👥 Пользователи"
 BTN_ADMIN_CALCS = "📊 Расчёты"
-BTN_ADMIN_PROGRAMS = "📝 Программы"
+BTN_ADMIN_PROGRAMS = "📝 Программа"
 BTN_ADMIN_SETTINGS = "⚙️ Настройки"
 BTN_ADMIN_BROADCAST = "📢 Рассылка"
 BTN_ADMIN_PDF = "📎 Заменить PDF"
@@ -621,7 +621,7 @@ def admin_show_calcs(chat_id):
 
 def admin_show_programs(chat_id, user_id):
     programs = get_programs()
-    lines = ["📝 Бесплатные программы:\n"]
+    lines = ["📝 Бесплатная программа:\n"]
     for i, p in enumerate(programs, 1):
         lines.append(f"{i}. {p['title']}")
     lines.append("\nВведи номер программы для редактирования:")
