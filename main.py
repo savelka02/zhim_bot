@@ -416,26 +416,25 @@ def process_reps(message, weight):
 # ========== ПРОГРАММЫ ==========
 
 def show_programs(chat_id):
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    markup.add(types.InlineKeyboardButton("📥 Силовой жим — PDF", callback_data="bench_pdf"))
-    for i, program in enumerate(get_programs()):
-        markup.add(types.InlineKeyboardButton(program["title"], callback_data=f"program:{i}"))
-    markup.add(types.InlineKeyboardButton("📈 Индивидуальное ведение", callback_data="to_paid"))
-    bot.send_message(chat_id, "🔥 SAVELKA | Силовой жим\n\n8 недель • 24 тренировки • 3 жима в неделю\nДля атлетов с освоенной техникой. Проходка в пятницу 8-й недели.\n\nВыбери программу 👇", reply_markup=markup)
+    return send_program_pdf(chat_id)
 
 
 def send_program_pdf(chat_id):
-    caption = "SAVELKA | Силовой жим — 8 недель. Рассчитай 1ПМ перед стартом."
+    caption = "🔥 SAVELKA | Силовой жим — 8 недель, 24 тренировки. Рассчитай 1ПМ перед стартом."
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(types.InlineKeyboardButton("📈 Индивидуальное ведение", callback_data="to_paid"))
     file_id = db.get_setting("program_pdf_id")
+    if file_id:
+        try:
+            return bot.send_document(chat_id, file_id, caption=caption, reply_markup=markup)
+        except Exception:
+            logging.exception("Saved PDF unavailable; trying bundled PDF")
     try:
-        if file_id:
-            bot.send_document(chat_id, file_id, caption=caption)
-        else:
-            with open(os.path.join(BASE_DIR, "programs", "savelka.pdf"), "rb") as pdf:
-                bot.send_document(chat_id, pdf, caption=caption, visible_file_name="SAVELKA_8_weeks.pdf")
+        with open(os.path.join(BASE_DIR, "programs", "savelka.pdf"), "rb") as pdf:
+            return bot.send_document(chat_id, pdf, caption=caption, reply_markup=markup)
     except Exception:
         logging.exception("PDF delivery failed")
-        bot.send_message(chat_id, "Не удалось отправить программу. Попробуй позже или напиши тренеру.")
+        return bot.send_message(chat_id, "Не удалось отправить PDF. Попробуй позже или напиши тренеру.")
 
 
 # ========== ГАЙДЫ ==========
@@ -521,15 +520,7 @@ def callback_handler(call):
     if call.data == "bench_pdf":
         return send_program_pdf(cid)
     if call.data.startswith("program:"):
-        try:
-            idx = int(call.data.split(":", 1)[1])
-            programs = get_programs()
-            if not 0 <= idx < len(programs):
-                raise ValueError
-            program = programs[idx]
-        except (ValueError, IndexError):
-            return show_programs(cid)
-        return bot.send_message(cid, (program["title"] + "\n\n" + program["text"])[:4096])
+        return send_program_pdf(cid)
 
     if call.data == "check_sub":
         if is_subscribed(uid):
