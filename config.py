@@ -103,3 +103,4 @@ FREE_PROGRAMS = [
         ),
     },
 ]
+PAYMENT_TEXT = ""
