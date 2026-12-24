@@ -421,7 +421,6 @@ def process_reps(message, weight):
         types.InlineKeyboardButton("⭐ Отзывы", url=reviews),
     )
     markup.add(
-        types.InlineKeyboardButton("📥 Программа PDF", callback_data="bench_pdf"),
         types.InlineKeyboardButton("🔁 Пересчитать", callback_data="recalc"),
         types.InlineKeyboardButton("⬅️ В главное меню", callback_data="to_main"),
     )
@@ -442,7 +441,7 @@ def show_programs(chat_id):
 
 
 def send_program_pdf(chat_id):
-    caption = "🔥 SAVELKA | Силовой жим — 8 недель, 24 тренировки. Рассчитай 1ПМ перед стартом."
+    caption = "🔥 Силовой жим — 8 недель, 24 тренировки. Рассчитай 1ПМ перед стартом."
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(types.InlineKeyboardButton("📈 Индивидуальное ведение", callback_data="to_paid"))
     file_id = db.get_setting("program_pdf_id")
@@ -505,7 +504,6 @@ def show_trainer(chat_id):
     )
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("💳 Оплатить", callback_data="to_payment"),
         types.InlineKeyboardButton("⭐ Отзывы", url=reviews),
     )
     bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML",
