@@ -475,7 +475,7 @@ def show_guides(chat_id):
             markup.add(types.InlineKeyboardButton(title, url=url))
         else:
             markup.add(types.InlineKeyboardButton(title, callback_data=f"guide_empty:{key}"))
-    bot.send_message(chat_id, "📚 Выбери гайд:", reply_markup=markup)
+    bot.send_message(chat_id, "📚 Выбери гайд (скоро их будет больше):", reply_markup=markup)
 
 
 # ========== ОТЗЫВЫ ==========
