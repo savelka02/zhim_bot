@@ -5,10 +5,11 @@
 """
 
 import sqlite3
+import os
 import json
 from datetime import datetime
 
-DB_PATH = "bot.db"
+DB_PATH = os.environ.get("DB_PATH", os.path.join(os.path.dirname(os.path.abspath(__file__)), "bot.db"))
 
 
 def get_conn():
@@ -66,7 +67,7 @@ def add_user(user_id, username, first_name):
         )
     else:
         cur.execute(
-            "UPDATE users SET username = ?, first_name = ?, subscribed = 1 WHERE user_id = ?",
+            "UPDATE users SET username = ?, first_name = ? WHERE user_id = ?",
             (username or "", first_name or "", user_id)
         )
     conn.commit()
