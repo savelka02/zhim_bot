@@ -15,6 +15,8 @@ import config
 import database as db
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BUILD = "SAVELKA PDF 3.1"
+PDF_PATH = os.path.join(BASE_DIR, "programs", "savelka.pdf")
 
 
 # ========== КНОПКИ ==========
@@ -215,6 +217,20 @@ def cmd_admin(message):
     bot.send_message(message.chat.id, "✅ Админ-панель SAVELKA", reply_markup=admin_menu())
 
 
+@bot.message_handler(commands=['version'])
+def cmd_version(message):
+    if message.chat.type == "private":
+        bot.send_message(message.chat.id, BUILD + " | PDF в проекте: " + ("да" if os.path.isfile(PDF_PATH) else "нет"))
+
+
+@bot.message_handler(commands=['program', 'pdf'])
+def cmd_program(message):
+    if message.chat.type == "private":
+        if not is_subscribed(message.from_user.id):
+            return show_subscription_screen(message.chat.id)
+        return send_program_pdf(message.chat.id)
+
+
 @bot.message_handler(commands=['id'])
 def cmd_id(message):
     if message.chat.type == "private":
@@ -267,6 +283,10 @@ def text_handler(message):
             reply_markup=main_menu()
         )
 
+    if text.casefold().endswith("программы") and text != BTN_ADMIN_PROGRAMS:
+        user_states.pop(uid, None)
+        return cmd_program(message)
+
     if text in MENU_BUTTONS:
         user_states.pop(uid, None)
         return handle_main_button(message)
@@ -316,7 +336,9 @@ def handle_admin_button(message):
         return bot.send_message(cid, "Пришли новый PDF документом (до 20 МБ). Для отмены — Выйти.")
     if t == BTN_ADMIN_USERS:     return admin_show_users(cid)
     if t == BTN_ADMIN_CALCS:     return admin_show_calcs(cid)
-    if t == BTN_ADMIN_PROGRAMS:  return admin_show_programs(cid, message.from_user.id)
+    if t == BTN_ADMIN_PROGRAMS:
+        user_states[message.from_user.id] = ("admin_pdf", None)
+        return bot.send_message(cid, "Пришли новый PDF документом (до 20 МБ).")
     if t == BTN_ADMIN_SETTINGS:  return admin_show_settings(cid, message.from_user.id)
     if t == BTN_ADMIN_BROADCAST: return admin_start_broadcast(cid, message.from_user.id)
     if t == BTN_ADMIN_EXIT:
@@ -430,7 +452,7 @@ def send_program_pdf(chat_id):
         except Exception:
             logging.exception("Saved PDF unavailable; trying bundled PDF")
     try:
-        with open(os.path.join(BASE_DIR, "programs", "savelka.pdf"), "rb") as pdf:
+        with open(PDF_PATH, "rb") as pdf:
             return bot.send_document(chat_id, pdf, caption=caption, reply_markup=markup)
     except Exception:
         logging.exception("PDF delivery failed")
@@ -755,5 +777,5 @@ if __name__ == "__main__":
     if not config.BOT_TOKEN or config.BOT_TOKEN == "ВСТАВЬ_СЮДА_ТОКЕН":
         raise SystemExit("Set BOT_TOKEN environment variable")
     db.init_db()
-    print("Бот запущен. Остановить — Ctrl+C.")
+    print(f"{BUILD} | {__file__} | PDF exists: {os.path.isfile(PDF_PATH)}", flush=True)
     bot.infinity_polling(timeout=30, long_polling_timeout=30)
