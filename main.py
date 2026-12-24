@@ -3,6 +3,7 @@
 Главный файл бота. Запускает polling и обрабатывает сообщения.
 """
 
+import os
 import math
 import json
 import telebot
@@ -10,14 +11,19 @@ from telebot import types
 import config
 import database as db
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 
 # ========== КНОПКИ ==========
 
 BTN_CALC = "🏋️ Калькулятор 1ПМ"
 BTN_PROGRAMS = "📋 Программы"
+BTN_GUIDES = "📚 Гайды"
 BTN_REVIEWS = "⭐ Отзывы"
 BTN_TRAINER = "💬 Тренер"
-MENU_BUTTONS = [BTN_CALC, BTN_PROGRAMS, BTN_REVIEWS, BTN_TRAINER]
+BTN_BACK = "⬅️ В главное меню"
+
+MENU_BUTTONS = [BTN_CALC, BTN_PROGRAMS, BTN_GUIDES, BTN_REVIEWS, BTN_TRAINER]
 
 BTN_ADMIN_USERS = "👥 Пользователи"
 BTN_ADMIN_CALCS = "📊 Расчёты"
@@ -25,6 +31,7 @@ BTN_ADMIN_PROGRAMS = "📝 Программы"
 BTN_ADMIN_SETTINGS = "⚙️ Настройки"
 BTN_ADMIN_BROADCAST = "📢 Рассылка"
 BTN_ADMIN_EXIT = "⬅️ Выйти"
+
 ADMIN_MENU_BUTTONS = [
     BTN_ADMIN_USERS, BTN_ADMIN_CALCS, BTN_ADMIN_PROGRAMS,
     BTN_ADMIN_SETTINGS, BTN_ADMIN_BROADCAST, BTN_ADMIN_EXIT
@@ -35,10 +42,11 @@ ADMIN_MENU_BUTTONS = [
 
 bot = telebot.TeleBot(config.BOT_TOKEN)
 
-admin_users = set()   # авторизованные админы (в памяти)
-user_states = {}      # состояния: uid -> (state, data)
+admin_users = set()
+user_states = {}
 
-# Значения по умолчанию (используются, если в БД ничего нет)
+SUBSCRIBED_STATUSES = {"member", "administrator", "creator"}
+
 DEFAULTS = {
     "welcome_text": config.WELCOME_TEXT,
     "calc_explanation": config.CALC_EXPLANATION,
@@ -53,7 +61,6 @@ DEFAULTS = {
 
 
 def get_setting(key):
-    """Берёт значение из БД, если нет — из DEFAULTS."""
     v = db.get_setting(key)
     if v is None:
         return DEFAULTS.get(key, "")
@@ -68,16 +75,60 @@ def get_programs():
 
 
 def safe(text):
-    """Экранирует HTML-символы в тексте."""
     if text is None:
         return ""
     return str(text).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+# ========== ПРОВЕРКА ПОДПИСКИ ==========
+
+def is_subscribed(user_id):
+    """Проверяет подписку на канал. Если канал не задан — доступ разрешён."""
+    if not config.CHANNEL_USERNAME:
+        return True
+    try:
+        member = bot.get_chat_member(config.CHANNEL_USERNAME, user_id)
+        return member.status in SUBSCRIBED_STATUSES
+    except Exception as e:
+        print(f"Ошибка проверки подписки для {user_id}: {e}")
+        return False
+
+
+def send_image_or_nothing(chat_id, image_path):
+    """Отправляет картинку, если файл существует. Иначе — молча пропускает."""
+    full_path = os.path.join(BASE_DIR, image_path)
+    if os.path.exists(full_path):
+        try:
+            with open(full_path, 'rb') as photo:
+                bot.send_photo(chat_id, photo)
+            return True
+        except Exception as e:
+            print(f"Ошибка отправки изображения {full_path}: {e}")
+    return False
+
+
+def send_welcome(chat_id):
+    send_image_or_nothing(chat_id, config.WELCOME_IMAGE)
+    bot.send_message(chat_id, config.WELCOME_TEXT, parse_mode="HTML")
+
+
+def show_subscription_screen(chat_id):
+    send_image_or_nothing(chat_id, config.SUB_IMAGE)
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("📢 Подписаться", url=config.CHANNEL_URL),
+        types.InlineKeyboardButton("✅ Получить доступ", callback_data="check_sub"),
+    )
+    bot.send_message(
+        chat_id,
+        config.SUB_TEXT.format(channel=config.CHANNEL_USERNAME),
+        reply_markup=markup
+    )
+
+
 # ========== РАСЧЁТ 1ПМ ==========
 
 def calculate_1rm(weight, reps):
-    """Возвращает (словарь формул, среднее с округлением до 0.5)."""
     w = float(weight)
     r = int(reps)
     results = {
@@ -99,8 +150,15 @@ def calculate_1rm(weight, reps):
 def main_menu():
     m = types.ReplyKeyboardMarkup(resize_keyboard=True)
     m.row(BTN_CALC)
-    m.row(BTN_PROGRAMS, BTN_REVIEWS)
-    m.row(BTN_TRAINER)
+    m.row(BTN_PROGRAMS, BTN_GUIDES)
+    m.row(BTN_REVIEWS, BTN_TRAINER)
+    return m
+
+
+def back_to_main_markup():
+    """Клавиатура с одной кнопкой возврата — используется, когда главное меню скрыто."""
+    m = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    m.add(BTN_BACK)
     return m
 
 
@@ -113,6 +171,10 @@ def admin_menu():
     return m
 
 
+def send_main_menu(chat_id, text="Главное меню 👇"):
+    bot.send_message(chat_id, text, reply_markup=main_menu())
+
+
 # ========== КОМАНДЫ ==========
 
 @bot.message_handler(commands=['start'])
@@ -120,17 +182,27 @@ def cmd_start(message):
     user_states.pop(message.from_user.id, None)
     u = message.from_user
     db.add_user(u.id, u.username, u.first_name)
-    bot.send_message(
-        message.chat.id,
-        get_setting("welcome_text"),
-        reply_markup=main_menu(),
-    )
+
+    send_welcome(message.chat.id)
+
+    if is_subscribed(u.id):
+        bot.send_message(
+            message.chat.id,
+            config.SUB_SUCCESS_TEXT,
+            reply_markup=main_menu()
+        )
+    else:
+        show_subscription_screen(message.chat.id)
 
 
 @bot.message_handler(commands=['admin'])
 def cmd_admin(message):
     user_states[message.from_user.id] = ("admin_password", None)
-    bot.send_message(message.chat.id, "🔐 Введи пароль администратора:")
+    bot.send_message(
+        message.chat.id,
+        "🔐 Введи пароль администратора:",
+        reply_markup=back_to_main_markup()
+    )
 
 
 # ========== ГЛАВНЫЙ ОБРАБОТЧИК ==========
@@ -138,9 +210,15 @@ def cmd_admin(message):
 @bot.message_handler(content_types=['text'])
 def text_handler(message):
     uid = message.from_user.id
-    text = message.text or ""
+    text = (message.text or "").strip()
 
-    # Любая команда (кроме /start и /admin) — сбрасываем состояние
+    # Универсальный возврат в главное меню (когда скрыта основная клавиатура)
+    if text == BTN_BACK:
+        user_states.pop(uid, None)
+        if not is_subscribed(uid):
+            return show_subscription_screen(message.chat.id)
+        return send_main_menu(message.chat.id)
+
     if text.startswith("/"):
         user_states.pop(uid, None)
         return bot.send_message(
@@ -149,17 +227,14 @@ def text_handler(message):
             reply_markup=main_menu()
         )
 
-    # Кнопки главного меню — приоритет
     if text in MENU_BUTTONS:
         user_states.pop(uid, None)
         return handle_main_button(message)
 
-    # Кнопки админ-меню — только для авторизованных
     if uid in admin_users and text in ADMIN_MENU_BUTTONS:
         user_states.pop(uid, None)
         return handle_admin_button(message)
 
-    # Активное состояние
     if uid in user_states:
         state, data = user_states[uid]
         return dispatch_state(message, state, data)
@@ -172,10 +247,17 @@ def text_handler(message):
 
 
 def handle_main_button(message):
+    uid = message.from_user.id
+    cid = message.chat.id
+
+    # Проверка подписки при входе в основные разделы
+    if not is_subscribed(uid):
+        return show_subscription_screen(cid)
+
     t = message.text
-    cid, uid = message.chat.id, message.from_user.id
     if t == BTN_CALC:     return ask_weight(cid, uid)
     if t == BTN_PROGRAMS: return show_programs(cid)
+    if t == BTN_GUIDES:   return show_guides(cid)
     if t == BTN_REVIEWS:  return show_reviews(cid)
     if t == BTN_TRAINER:  return show_trainer(cid)
 
@@ -210,33 +292,41 @@ def ask_weight(chat_id, user_id):
     bot.send_message(
         chat_id,
         "Введи вес штанги в кг (например, 80):",
-        reply_markup=types.ReplyKeyboardRemove()
+        reply_markup=back_to_main_markup()
     )
 
 
 def process_weight(message):
+    text = (message.text or "").replace(",", ".").strip()
     try:
-        weight = float(message.text.replace(",", "."))
+        weight = float(text)
         if weight < 20 or weight > 500:
             raise ValueError
     except Exception:
         return bot.send_message(
             message.chat.id,
-            "Введи число от 20 до 500. Попробуй ещё раз:"
+            "Введи число от 20 до 500. Попробуй ещё раз:",
+            reply_markup=back_to_main_markup()
         )
     user_states[message.from_user.id] = ("wait_reps", weight)
-    bot.send_message(message.chat.id, "Теперь количество повторений (1–15):")
+    bot.send_message(
+        message.chat.id,
+        "Теперь количество повторений (1–20):",
+        reply_markup=back_to_main_markup()
+    )
 
 
 def process_reps(message, weight):
+    text = (message.text or "").strip()
     try:
-        reps = int(message.text.strip())
-        if reps < 1 or reps > 15:
+        reps = int(text)
+        if reps < 1 or reps > 20:
             raise ValueError
     except Exception:
         return bot.send_message(
             message.chat.id,
-            "Введи целое число от 1 до 15. Попробуй ещё раз:"
+            "Введи целое число от 1 до 20. Попробуй ещё раз:",
+            reply_markup=back_to_main_markup()
         )
 
     user_states.pop(message.from_user.id, None)
@@ -251,12 +341,16 @@ def process_reps(message, weight):
 
     trainer = get_setting("trainer_username")
     reviews = get_setting("reviews_channel")
+
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
         types.InlineKeyboardButton("💬 Спросить тренера", url=f"https://t.me/{trainer}"),
         types.InlineKeyboardButton("⭐ Отзывы", url=reviews),
     )
-    markup.add(types.InlineKeyboardButton("🔁 Пересчитать", callback_data="recalc"))
+    markup.add(
+        types.InlineKeyboardButton("🔁 Пересчитать", callback_data="recalc"),
+        types.InlineKeyboardButton("⬅️ В главное меню", callback_data="to_main"),
+    )
 
     bot.send_message(
         message.chat.id,
@@ -286,6 +380,26 @@ def show_programs(chat_id):
         types.InlineKeyboardButton("⭐ Отзывы", url=reviews),
     )
     bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML")
+
+
+# ========== ГАЙДЫ ==========
+
+def is_valid_url(url):
+    return isinstance(url, str) and (
+        url.strip().startswith("http://") or url.strip().startswith("https://")
+    )
+
+
+def show_guides(chat_id):
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for key, item in config.GUIDES.items():
+        title = item.get("title", "Гайд")
+        url = (item.get("url") or "").strip()
+        if is_valid_url(url):
+            markup.add(types.InlineKeyboardButton(title, url=url))
+        else:
+            markup.add(types.InlineKeyboardButton(title, callback_data=f"guide_empty:{key}"))
+    bot.send_message(chat_id, "📚 Выбери гайд:", reply_markup=markup)
 
 
 # ========== ОТЗЫВЫ ==========
@@ -330,7 +444,7 @@ def show_payment(chat_id):
         types.InlineKeyboardButton("💬 Написать тренеру", url=f"https://t.me/{trainer}"),
         types.InlineKeyboardButton("⭐ Отзывы", url=reviews),
     )
-    markup.add(types.InlineKeyboardButton("⬅️ Назад", callback_data="to_paid"))
+    # Кнопка «Назад» не добавляется: основное меню уже видно на экране
     bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML",
                      disable_web_page_preview=True)
 
@@ -342,12 +456,35 @@ def callback_handler(call):
     bot.answer_callback_query(call.id)
     uid, cid = call.from_user.id, call.message.chat.id
 
+    if call.data == "check_sub":
+        if is_subscribed(uid):
+            bot.send_message(cid, config.SUB_SUCCESS_TEXT, reply_markup=main_menu())
+        else:
+            markup = types.InlineKeyboardMarkup(row_width=2)
+            markup.add(
+                types.InlineKeyboardButton("📢 Подписаться", url=config.CHANNEL_URL),
+                types.InlineKeyboardButton("✅ Получить доступ", callback_data="check_sub"),
+            )
+            bot.send_message(cid, config.SUB_NOT_FOUND_TEXT, reply_markup=markup)
+        return
+
     if call.data == "recalc":
         return ask_weight(cid, uid)
     if call.data == "to_paid":
         return show_trainer(cid)
     if call.data == "to_payment":
         return show_payment(cid)
+    if call.data == "to_main":
+        user_states.pop(uid, None)
+        return send_main_menu(cid)
+    if call.data.startswith("guide_empty:"):
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("⬅️ В главное меню", callback_data="to_main"))
+        return bot.send_message(
+            cid,
+            "Гайд скоро появится",
+            reply_markup=markup
+        )
     if call.data == "unsubscribe":
         db.set_subscribed(uid, False)
         bot.send_message(cid, "Ты отписался от рассылки. Возвращайся — /start.")
