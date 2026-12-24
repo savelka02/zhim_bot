@@ -6,6 +6,9 @@
 import os
 import math
 import json
+import time
+import logging
+import hmac
 import telebot
 from telebot import types
 import config
@@ -30,17 +33,18 @@ BTN_ADMIN_CALCS = "📊 Расчёты"
 BTN_ADMIN_PROGRAMS = "📝 Программы"
 BTN_ADMIN_SETTINGS = "⚙️ Настройки"
 BTN_ADMIN_BROADCAST = "📢 Рассылка"
+BTN_ADMIN_PDF = "📎 Заменить PDF"
 BTN_ADMIN_EXIT = "⬅️ Выйти"
 
 ADMIN_MENU_BUTTONS = [
     BTN_ADMIN_USERS, BTN_ADMIN_CALCS, BTN_ADMIN_PROGRAMS,
-    BTN_ADMIN_SETTINGS, BTN_ADMIN_BROADCAST, BTN_ADMIN_EXIT
+    BTN_ADMIN_SETTINGS, BTN_ADMIN_BROADCAST, BTN_ADMIN_PDF, BTN_ADMIN_EXIT
 ]
 
 
 # ========== БОТ И СОСТОЯНИЯ ==========
 
-bot = telebot.TeleBot(config.BOT_TOKEN)
+bot = telebot.TeleBot(config.BOT_TOKEN, threaded=False)
 
 admin_users = set()
 user_states = {}
@@ -131,6 +135,8 @@ def show_subscription_screen(chat_id):
 def calculate_1rm(weight, reps):
     w = float(weight)
     r = int(reps)
+    if not math.isfinite(w) or not 20 <= w <= 500 or not 1 <= r <= 20:
+        raise ValueError("Invalid weight or reps")
     results = {
         "Эпли":     w * (1 + 0.0333 * r),
         "Бжицки":   w * 36 / (37 - r),
@@ -140,6 +146,9 @@ def calculate_1rm(weight, reps):
         "О'Коннор": w * (1 + 0.025 * r),
         "Ватана":   (100 * w) / (48.8 + 53.8 * math.exp(-0.075 * r)),
     }
+    if r == 1:
+        results = dict.fromkeys(results, w)
+        return results, w
     avg = sum(results.values()) / len(results)
     avg_rounded = round(avg * 2) / 2
     return results, avg_rounded
@@ -166,7 +175,7 @@ def admin_menu():
     m = types.ReplyKeyboardMarkup(resize_keyboard=True)
     m.row(BTN_ADMIN_USERS, BTN_ADMIN_CALCS)
     m.row(BTN_ADMIN_PROGRAMS, BTN_ADMIN_SETTINGS)
-    m.row(BTN_ADMIN_BROADCAST)
+    m.row(BTN_ADMIN_BROADCAST, BTN_ADMIN_PDF)
     m.row(BTN_ADMIN_EXIT)
     return m
 
@@ -183,6 +192,8 @@ def cmd_start(message):
     u = message.from_user
     db.add_user(u.id, u.username, u.first_name)
 
+    if message.chat.type != "private":
+        return
     send_welcome(message.chat.id)
 
     if is_subscribed(u.id):
@@ -197,18 +208,47 @@ def cmd_start(message):
 
 @bot.message_handler(commands=['admin'])
 def cmd_admin(message):
-    user_states[message.from_user.id] = ("admin_password", None)
-    bot.send_message(
-        message.chat.id,
-        "🔐 Введи пароль администратора:",
-        reply_markup=back_to_main_markup()
-    )
+    if message.chat.type != "private" or message.from_user.id not in config.ADMIN_IDS:
+        return bot.send_message(message.chat.id, "Нет доступа.")
+    admin_users.add(message.from_user.id)
+    user_states.pop(message.from_user.id, None)
+    bot.send_message(message.chat.id, "✅ Админ-панель SAVELKA", reply_markup=admin_menu())
+
+
+@bot.message_handler(commands=['id'])
+def cmd_id(message):
+    if message.chat.type == "private":
+        bot.send_message(message.chat.id, str(message.from_user.id))
+
+
+@bot.message_handler(content_types=['document'])
+def upload_program(message):
+    uid = message.from_user.id
+    if message.chat.type != "private" or uid not in admin_users or uid not in config.ADMIN_IDS:
+        return
+    if user_states.get(uid, (None,))[0] != "admin_pdf":
+        return
+    doc = message.document
+    if not (doc.file_name or "").lower().endswith(".pdf") or not doc.file_size or doc.file_size > 20 * 1024 * 1024:
+        return bot.send_message(message.chat.id, "Пришли PDF до 20 МБ.")
+    try:
+        data = bot.download_file(bot.get_file(doc.file_id).file_path)
+        if not data.startswith(b"%PDF-"):
+            return bot.send_message(message.chat.id, "Файл не похож на PDF.")
+        db.set_setting("program_pdf_id", doc.file_id)
+    except Exception:
+        logging.exception("PDF upload failed")
+        return bot.send_message(message.chat.id, "Не удалось сохранить PDF. Попробуй снова.")
+    user_states.pop(uid, None)
+    bot.send_message(message.chat.id, "✅ Новый PDF сохранён. Проверь раздел Программы.", reply_markup=admin_menu())
 
 
 # ========== ГЛАВНЫЙ ОБРАБОТЧИК ==========
 
 @bot.message_handler(content_types=['text'])
 def text_handler(message):
+    if message.chat.type != "private":
+        return
     uid = message.from_user.id
     text = (message.text or "").strip()
 
@@ -237,6 +277,12 @@ def text_handler(message):
 
     if uid in user_states:
         state, data = user_states[uid]
+        if state.startswith("admin_") and (uid not in admin_users or uid not in config.ADMIN_IDS):
+            user_states.pop(uid, None)
+            return
+        if not state.startswith("admin_") and not is_subscribed(uid):
+            user_states.pop(uid, None)
+            return show_subscription_screen(message.chat.id)
         return dispatch_state(message, state, data)
 
     bot.send_message(
@@ -265,6 +311,9 @@ def handle_main_button(message):
 def handle_admin_button(message):
     t = message.text
     cid = message.chat.id
+    if t == BTN_ADMIN_PDF:
+        user_states[message.from_user.id] = ("admin_pdf", None)
+        return bot.send_message(cid, "Пришли новый PDF документом (до 20 МБ). Для отмены — Выйти.")
     if t == BTN_ADMIN_USERS:     return admin_show_users(cid)
     if t == BTN_ADMIN_CALCS:     return admin_show_calcs(cid)
     if t == BTN_ADMIN_PROGRAMS:  return admin_show_programs(cid, message.from_user.id)
@@ -300,7 +349,7 @@ def process_weight(message):
     text = (message.text or "").replace(",", ".").strip()
     try:
         weight = float(text)
-        if weight < 20 or weight > 500:
+        if not math.isfinite(weight) or weight < 20 or weight > 500:
             raise ValueError
     except Exception:
         return bot.send_message(
@@ -333,11 +382,13 @@ def process_reps(message, weight):
     results, avg = calculate_1rm(weight, reps)
     db.save_calculation(message.from_user.id, weight, reps, avg, results)
 
-    lines = [f"💪 Твой разовый максимум: <b>{avg} кг</b>\n", "По формулам:"]
+    lines = [f"💪 Расчётный разовый максимум: <b>{avg} кг</b>\n", "По формулам:"]
     for name, val in results.items():
         lines.append(f"• {name}: {round(val, 1)} кг")
     lines.append("")
     lines.append(safe(get_setting("calc_explanation")))
+    if reps > 10:
+        lines.append("⚠️ При более чем 10 повторениях оценка менее надёжна.")
 
     trainer = get_setting("trainer_username")
     reviews = get_setting("reviews_channel")
@@ -348,6 +399,7 @@ def process_reps(message, weight):
         types.InlineKeyboardButton("⭐ Отзывы", url=reviews),
     )
     markup.add(
+        types.InlineKeyboardButton("📥 Программа PDF", callback_data="bench_pdf"),
         types.InlineKeyboardButton("🔁 Пересчитать", callback_data="recalc"),
         types.InlineKeyboardButton("⬅️ В главное меню", callback_data="to_main"),
     )
@@ -364,22 +416,26 @@ def process_reps(message, weight):
 # ========== ПРОГРАММЫ ==========
 
 def show_programs(chat_id):
-    programs = get_programs()
-    if not programs:
-        return bot.send_message(chat_id, "Программ пока нет. Заходи позже.")
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(types.InlineKeyboardButton("📥 Силовой жим — PDF", callback_data="bench_pdf"))
+    for i, program in enumerate(get_programs()):
+        markup.add(types.InlineKeyboardButton(program["title"], callback_data=f"program:{i}"))
+    markup.add(types.InlineKeyboardButton("📈 Индивидуальное ведение", callback_data="to_paid"))
+    bot.send_message(chat_id, "🔥 SAVELKA | Силовой жим\n\n8 недель • 24 тренировки • 3 жима в неделю\nДля атлетов с освоенной техникой. Проходка в пятницу 8-й недели.\n\nВыбери программу 👇", reply_markup=markup)
 
-    reviews = get_setting("reviews_channel")
-    parts = []
-    for p in programs:
-        parts.append(f"<b>{safe(p['title'])}</b>\n\n{safe(p['text'])}")
-    text = "\n\n———\n\n".join(parts)
 
-    markup = types.InlineKeyboardMarkup(row_width=2)
-    markup.add(
-        types.InlineKeyboardButton("📈 Хочу индивидуально", callback_data="to_paid"),
-        types.InlineKeyboardButton("⭐ Отзывы", url=reviews),
-    )
-    bot.send_message(chat_id, text, reply_markup=markup, parse_mode="HTML")
+def send_program_pdf(chat_id):
+    caption = "SAVELKA | Силовой жим — 8 недель. Рассчитай 1ПМ перед стартом."
+    file_id = db.get_setting("program_pdf_id")
+    try:
+        if file_id:
+            bot.send_document(chat_id, file_id, caption=caption)
+        else:
+            with open(os.path.join(BASE_DIR, "programs", "savelka.pdf"), "rb") as pdf:
+                bot.send_document(chat_id, pdf, caption=caption, visible_file_name="SAVELKA_8_weeks.pdf")
+    except Exception:
+        logging.exception("PDF delivery failed")
+        bot.send_message(chat_id, "Не удалось отправить программу. Попробуй позже или напиши тренеру.")
 
 
 # ========== ГАЙДЫ ==========
@@ -454,7 +510,26 @@ def show_payment(chat_id):
 @bot.callback_query_handler(func=lambda call: True)
 def callback_handler(call):
     bot.answer_callback_query(call.id)
+    if not call.message or call.message.chat.type != "private":
+        return
     uid, cid = call.from_user.id, call.message.chat.id
+    if call.data == "unsubscribe":
+        db.set_subscribed(uid, False)
+        return bot.send_message(cid, "Ты отписался от рассылки.")
+    if call.data != "check_sub" and not is_subscribed(uid):
+        return show_subscription_screen(cid)
+    if call.data == "bench_pdf":
+        return send_program_pdf(cid)
+    if call.data.startswith("program:"):
+        try:
+            idx = int(call.data.split(":", 1)[1])
+            programs = get_programs()
+            if not 0 <= idx < len(programs):
+                raise ValueError
+            program = programs[idx]
+        except (ValueError, IndexError):
+            return show_programs(cid)
+        return bot.send_message(cid, (program["title"] + "\n\n" + program["text"])[:4096])
 
     if call.data == "check_sub":
         if is_subscribed(uid):
@@ -493,7 +568,7 @@ def callback_handler(call):
 # ========== АДМИНКА ==========
 
 def process_admin_password(message):
-    if message.text.strip() == config.ADMIN_PASSWORD:
+    if message.from_user.id in config.ADMIN_IDS and config.ADMIN_PASSWORD and hmac.compare_digest(message.text.strip(), config.ADMIN_PASSWORD):
         admin_users.add(message.from_user.id)
         user_states.pop(message.from_user.id, None)
         bot.send_message(message.chat.id, "✅ Добро пожаловать в админку.",
@@ -670,6 +745,7 @@ def process_admin_broadcast_confirm(message, data):
     markup.add(types.InlineKeyboardButton("Отписаться", callback_data="unsubscribe"))
 
     for uid in user_ids:
+        time.sleep(0.06)
         try:
             bot.send_message(uid, text, reply_markup=markup)
             sent += 1
@@ -685,6 +761,8 @@ def process_admin_broadcast_confirm(message, data):
 # ========== ЗАПУСК ==========
 
 if __name__ == "__main__":
+    if not config.BOT_TOKEN or config.BOT_TOKEN == "ВСТАВЬ_СЮДА_ТОКЕН":
+        raise SystemExit("Set BOT_TOKEN environment variable")
     db.init_db()
     print("Бот запущен. Остановить — Ctrl+C.")
     bot.infinity_polling(timeout=30, long_polling_timeout=30)
