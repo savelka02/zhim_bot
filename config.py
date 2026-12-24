@@ -31,7 +31,7 @@ PRICE_RUB = 2000
 GUIDES = {
     "mass": {
         "title": "Набор массы, рекомпозиция и сушка",
-        "url": REVIEWS_CHANNEL,
+        "url": https://telegra.ph/GAJD-massa-rekompoziciya-i-sushka-12-24,
     },
     "warmup": {
         "title": "Разминка",
