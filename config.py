@@ -11,7 +11,7 @@ import os
 # Если переменной нет — используется значение ниже.
 BOT_TOKEN = os.environ.get("BOT_TOKEN", "ВСТАВЬ_СЮДА_ТОКЕН")
 
-ADMIN_PASSWORD = "5%j3zEfHMiwn94HK"
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "")
 
 # === ССЫЛКИ ===
 
